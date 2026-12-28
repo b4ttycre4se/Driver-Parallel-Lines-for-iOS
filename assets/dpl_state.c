@@ -1,11 +1,13 @@
-/* Driver: Parallel Lines iOS port - tells the app whether the player is on foot, driving, paused or watching a film.
-   32-bit .asi, loaded from scripts\ by Ultimate ASI Loader (dinput8.dll). Only reads the game's memory; changes nothing in it.
+/* Driver: Parallel Lines iOS port - tells the app what is on the screen, and keeps the picture at the phone's own size.
+   32-bit .asi, loaded from scripts\ by Ultimate ASI Loader (dinput8.dll). Nothing in the game's files is changed.
    GPL-3.0. The code patterns and structure offsets come from ThirteenAG's WidescreenFixesPack (GPL-3.0),
    DriverParallelLines.FusionFix at c60a6e50a3a98470093acbc8bac9410bce6731bd; the player chain matches ermaccer's DPLHook.
 
    Writes C:\dpl_state.bin (1 byte) when it changes, and C:\dpl_state.log:
      low 4 bits  0 = no player in the world, 1 = on foot, 2 = in a vehicle
-     0x10        game clock stopped (pause menu, map)      0x20  a full-screen film is playing */
+     0x10        game clock stopped (pause menu, map)
+     0x20        a full-screen film, or a cutscene drawn by the game (a scripted camera is in use)
+     0x40        one of the game's menus is open */
 #include <stdint.h>
 
 typedef struct { uint32_t life, clock, film; } dpl_refs;   /* addresses of the game's own variables; 0 = not found */
@@ -49,12 +51,16 @@ static dpl_refs locate(uint32_t text, uint32_t size, int counts[3]) {
     return r;
 }
 
-typedef struct { uint32_t person, vehicle, step, film; } dpl_view;
+/* What the hooks saw last. */
+static volatile uint32_t menus;              /* one bit for each open menu: 0 main menu, 2 pause, 3 options, 6 garage ... */
+static volatile uint32_t camera, scripted;   /* the camera, and the scripted controller put on it (0 = none) */
+
+typedef struct { uint32_t person, vehicle, step, film, cut; } dpl_view;
 
 static int state(const dpl_refs *r, dpl_view *v) {
     uint32_t life = u32(r->life), player = 0, driver = 0, clock;
     int s;
-    v->person = v->vehicle = v->step = v->film = 0;
+    v->person = v->vehicle = v->step = v->film = v->cut = 0;
     if (life) player = u32(life + 8);
     if (player) driver = u32(player + 8);
     if (driver) v->person = u32(driver + 0x2C4);
@@ -66,8 +72,94 @@ static int state(const dpl_refs *r, dpl_view *v) {
         if (s && (v->step & 0x7FFFFFFF) == 0) s |= 0x10;
     }
     if (r->film) { v->film = u32(r->film); if (v->film == 1) s |= 0x20; }
+    if (scripted && camera && u32(camera + 200) == scripted) { v->cut = 1; if (v->person) s |= 0x20; }
+    if (menus) s |= 0x40;
     return s;
 }
+
+/* ---- hooks ---- */
+
+typedef struct { uint8_t *at; uint8_t *stub; } dpl_hook;
+
+/* Makes `at` jump to `to`. The first `take` bytes (whole instructions, none of them relative) move to `stub`,
+   which goes on into the original. Both must be writable. */
+static void hook(uint8_t *at, uint8_t *stub, const void *to, int take) {
+    int i;
+    uint32_t rel;
+    for (i = 0; i < take; i++) stub[i] = at[i];
+    stub[take] = 0xE9;
+    rel = (uint32_t)(uintptr_t)(at + take) - (uint32_t)(uintptr_t)(stub + take + 5);
+    for (i = 0; i < 4; i++) stub[take + 1 + i] = (uint8_t)(rel >> (8 * i));
+    rel = (uint32_t)(uintptr_t)to - (uint32_t)(uintptr_t)(at + 5);
+    at[0] = 0xE9;
+    for (i = 0; i < 4; i++) at[1 + i] = (uint8_t)(rel >> (8 * i));
+    for (i = 5; i < take; i++) at[i] = 0x90;
+}
+
+/* Patterns from ThirteenAG's source (see above); `take` is the length of the whole instructions at the start. */
+#define P_ACTIVATE   "56 57 8B F1 8D 44 24 0C 50 8D 4E 08"
+#define P_DEACTIVATE "53 56 57 8B F9 8D 44 24 10 50"
+#define P_SCRIPT     "56 8B F1 8B 06 FF 50 14 84 C0 0F 85 ? ? ? ? 8B 46 20 83 F8 04 75 ? 6A 00 51 8B C4 83 20 00"
+#define P_OVERRIDE   "55 8B EC 83 E4 F0 81 EC C4 00 00 00 53 56 57 8B D9 6A 10 59 8D BB 80 00 00 00 8D 73 40 F3 A5"
+#define P_SETMODE    "56 8B F1 8B 4D 10 8D 86 ? ? ? ? 39 08"   /* six bytes into the function */
+
+#if defined(__i386__)
+typedef int(__attribute__((thiscall)) *menu_fn)(void *, int);
+typedef void(__attribute__((thiscall)) *script_fn)(void *, int, int);
+typedef void *(__attribute__((thiscall)) *override_fn)(void *, void *, int);
+typedef void *(__attribute__((thiscall)) *mode_fn)(void *, int, int, int);
+static menu_fn old_activate, old_deactivate;
+static script_fn old_script;
+static override_fn old_override;
+static mode_fn old_mode;
+static int in_script, screen_w, screen_h;
+
+static int __attribute__((fastcall)) on_activate(void *self, void *edx, int id) {
+    (void)edx;
+    if (id >= 0 && id < 32) menus |= 1u << id;
+    return old_activate(self, id);
+}
+static int __attribute__((fastcall)) on_deactivate(void *self, void *edx, int id) {
+    (void)edx;
+    if (id >= 0 && id < 32) menus &= ~(1u << id);
+    return old_deactivate(self, id);
+}
+/* The game picks a cutscene camera inside this call; every other camera change happens outside it. */
+static void __attribute__((fastcall)) on_script(void *self, void *edx, int event, int context) {
+    int before = in_script;
+    (void)edx;
+    in_script = 1;
+    old_script(self, event, context);
+    in_script = before;
+}
+static void *__attribute__((fastcall)) on_override(void *self, void *edx, void *controller, int blend) {
+    void *result = old_override(self, controller, blend);
+    (void)edx;
+    scripted = 0;
+    camera = (uint32_t)(uintptr_t)self;
+    if (in_script) scripted = (uint32_t)(uintptr_t)controller;
+    return result;
+}
+/* A saved profile asks for its own size (1024x768 at first): always answer with the phone's. */
+static void *__attribute__((fastcall)) on_mode(void *self, void *edx, int w, int h, int index) {
+    (void)edx;
+    if (screen_w > screen_h && screen_h >= 480) { w = screen_w; h = screen_h; }
+    return old_mode(self, w, h, index);
+}
+
+/* The widescreen fix has already put its own jump on this function; ours goes in front of it. Without that jump: 0. */
+static int chain_mode(uint8_t *body) {
+    uint8_t *at = body - 6;
+    uint32_t next = 0, rel;
+    int i;
+    if (at[0] != 0xE9) return 0;
+    for (i = 0; i < 4; i++) next |= (uint32_t)at[1 + i] << (8 * i);
+    old_mode = (mode_fn)(uintptr_t)((uint32_t)(uintptr_t)at + 5 + next);
+    rel = (uint32_t)(uintptr_t)on_mode - (uint32_t)(uintptr_t)(at + 5);
+    for (i = 0; i < 4; i++) at[1 + i] = (uint8_t)(rel >> (8 * i));
+    return 1;
+}
+#endif
 
 #ifndef DPL_TEST
 #include <windows.h>
@@ -76,20 +168,82 @@ static int readable(uint32_t at, uint32_t size) { return !IsBadReadPtr((const vo
 
 static void put(HANDLE f, const char *s) { DWORD w; if (f != INVALID_HANDLE_VALUE) WriteFile(f, s, lstrlenA(s), &w, NULL); }
 
-static DWORD WINAPI run(LPVOID arg) {
+static int hooked[4];   /* open menu, close menu, scripted camera, camera change */
+
+/* Runs before the game's own code, so nothing is inside these functions yet. */
+static void install(uint32_t text, uint32_t size) {
+    static const char *const pattern[4] = {P_ACTIVATE, P_DEACTIVATE, P_SCRIPT, P_OVERRIDE};
+    static const int take[4] = {8, 5, 5, 6};
+    uint8_t *at[4], *stubs;
+    int i, n;
+    DWORD old;
+    for (i = 0; i < 4; i++) {
+        at[i] = (uint8_t *)(uintptr_t)find(text, size, pattern[i], &n);
+        if (n != 1) at[i] = NULL;
+    }
+    stubs = VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!stubs) return;
+    old_activate = (menu_fn)(void *)stubs;
+    old_deactivate = (menu_fn)(void *)(stubs + 32);
+    old_script = (script_fn)(void *)(stubs + 64);
+    old_override = (override_fn)(void *)(stubs + 96);
+    for (i = 0; i < 4; i++) {
+        const void *to = i == 0 ? (const void *)on_activate : i == 1 ? (const void *)on_deactivate
+                       : i == 2 ? (const void *)on_script : (const void *)on_override;
+        if (!at[i] || !at[i ^ 1]) continue;                  /* a pair works together or not at all */
+        if (!VirtualProtect(at[i], 16, PAGE_EXECUTE_READWRITE, &old)) continue;
+        hook(at[i], stubs + 32 * i, to, take[i]);
+        VirtualProtect(at[i], 16, old, &old);
+        FlushInstructionCache(GetCurrentProcess(), at[i], 16);
+        hooked[i] = 1;
+    }
+    FlushInstructionCache(GetCurrentProcess(), stubs, 4096);
+}
+
+static int code_of(uint32_t *text, uint32_t *size) {
     uint32_t base = (uint32_t)GetModuleHandleA(NULL);
     IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
     IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt);
+    *text = base + sec->VirtualAddress;
+    *size = sec->Misc.VirtualSize;
+    return 1;
+}
+
+static DWORD WINAPI run(LPVOID arg) {
+    uint32_t base = (uint32_t)GetModuleHandleA(NULL);
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+    uint32_t text, size, body;
     HANDLE bin = CreateFileA("C:\\dpl_state.bin", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS, 0, NULL);
     HANDLE log = CreateFileA("C:\\dpl_state.log", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS, 0, NULL);
     dpl_refs refs = {0, 0, 0};
-    int counts[3] = {0, 0, 0}, tries, shown = -1, held = -1, same = 0, lines = 0;
+    int counts[3] = {0, 0, 0}, tries, shown = -1, held = -1, same = 0, lines = 0, wide = 0, n;
     char line[256];
     (void)arg;
+    code_of(&text, &size);
+    screen_w = GetSystemMetrics(SM_CXSCREEN);
+    screen_h = GetSystemMetrics(SM_CYSCREEN);
+    for (tries = 0; tries < 150 && !GetModuleHandleA("DriverParallelLines.WidescreenFix.asi"); tries++) Sleep(20);   /* loaded after this one */
+    if (tries < 150) {
+        for (tries = 0; tries < 500 && !wide; tries++) {      /* the fix sets itself up as the game's code starts */
+            body = find(text, size, P_SETMODE, &n);
+            if (n == 1) {
+                DWORD old;
+                uint8_t *at = (uint8_t *)(uintptr_t)(body - 6);
+                if (at[0] == 0xE9 && VirtualProtect(at, 6, PAGE_EXECUTE_READWRITE, &old)) {
+                    wide = chain_mode((uint8_t *)(uintptr_t)body);
+                    VirtualProtect(at, 6, old, &old);
+                    FlushInstructionCache(GetCurrentProcess(), at, 6);
+                }
+            }
+            if (!wide) Sleep(20);
+        }
+    }
     wsprintfA(line, "exe base=%08X stamp=%08X\r\n", base, nt->FileHeader.TimeDateStamp);
     put(log, line);
+    wsprintfA(line, "screen=%dx%d widescreen=%d menu hooks=%d%d camera hooks=%d%d\r\n", screen_w, screen_h, wide, hooked[0], hooked[1], hooked[2], hooked[3]);
+    put(log, line);
     for (tries = 0; tries < 120 && !refs.life; tries++) {   /* a protected exe unpacks its code late: keep looking for a minute */
-        refs = locate(base + sec->VirtualAddress, sec->Misc.VirtualSize, counts);
+        refs = locate(text, size, counts);
         if (!refs.life) Sleep(500);
     }
     wsprintfA(line, "player=%08X (%d) clock=%08X (%d) film=%08X (%d) after %d tries\r\n",
@@ -107,7 +261,8 @@ static DWORD WINAPI run(LPVOID arg) {
             if (bin != INVALID_HANDLE_VALUE) { SetFilePointer(bin, 0, NULL, FILE_BEGIN); WriteFile(bin, &b, 1, &w, NULL); }
         }
         if (lines++ < 3000) {
-            wsprintfA(line, "t=%u state=%02X person=%08X vehicle=%08X step=%08X film=%08X\r\n", GetTickCount(), s, v.person, v.vehicle, v.step, v.film);
+            wsprintfA(line, "t=%u state=%02X person=%08X vehicle=%08X step=%08X film=%08X cut=%u menus=%X\r\n",
+                      GetTickCount(), s, v.person, v.vehicle, v.step, v.film, v.cut, menus);
             put(log, line);
         }
     }
@@ -115,7 +270,13 @@ static DWORD WINAPI run(LPVOID arg) {
 
 BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID res) {
     (void)res;
-    if (reason == DLL_PROCESS_ATTACH) { DisableThreadLibraryCalls(h); CloseHandle(CreateThread(NULL, 0, run, NULL, 0, NULL)); }
+    if (reason == DLL_PROCESS_ATTACH) {
+        uint32_t text, size;
+        DisableThreadLibraryCalls(h);
+        code_of(&text, &size);
+        install(text, size);
+        CloseHandle(CreateThread(NULL, 0, run, NULL, 0, NULL));
+    }
     return TRUE;
 }
 #endif
