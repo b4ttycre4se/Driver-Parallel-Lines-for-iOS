@@ -59,9 +59,12 @@ jobs:
         run: |
           set -euo pipefail
           for f in assets/DPL_App_Icon.png assets/DPLFrontEnd.swift assets/DPLGameLayer.swift assets/DPLImport.swift \
-                   assets/DPLInno.cpp assets/DPLInno.h assets/dpl_state.c tools/build-inno.sh; do
+                   assets/DPLInno.cpp assets/DPLInno.h assets/dpl_state.c assets/DriverParallelLines.WidescreenFix.asi tools/build-inno.sh; do
             test -s "$f" || { echo "::error::Missing file in the repository: $f"; exit 1; }
           done
+          # ThirteenAG's widescreen fix (GPL-3.0), WidescreenFixesPack release "driverpl", built 29 September 2026, unchanged.
+          GOT="$(shasum -a 256 assets/DriverParallelLines.WidescreenFix.asi | cut -d' ' -f1)"
+          test "$GOT" = "231e9c64c9839fb4a3049ced680ff2249205313d03debca5e03d19f442574204" || { echo "::error::DriverParallelLines.WidescreenFix.asi is damaged or a different version ($GOT). Upload it again."; exit 1; }
           mkdir -p "$RUNNER_TEMP/dpl"
           cp -R assets tools "$RUNNER_TEMP/dpl/"
 
@@ -1267,6 +1270,7 @@ jobs:
           GOT="$(shasum -a 256 "$RUNNER_TEMP/ual.zip" | cut -d' ' -f1)"
           test "$GOT" = "952cebfc30d525afc2bdbaca954329d405ded3aa688a83027354dae14dfd5c5f" || { echo "::error::mod loader sha256 $GOT"; exit 1; }
           unzip -o "$RUNNER_TEMP/ual.zip" dinput8.dll -d "$D"
+          cp "$RUNNER_TEMP/dpl/assets/DriverParallelLines.WidescreenFix.asi" "$D/"
           curl -fL --retry 3 -o "$RUNNER_TEMP/ual-licence.txt" "https://raw.githubusercontent.com/ThirteenAG/Ultimate-ASI-Loader/v9.7.4/license"
           ls -l "$D"
 
@@ -2883,16 +2887,16 @@ jobs:
 
       # docs/BUILDING.md: "Debug is the configuration that runs the games;
       # Release builds have crashed the guest."
-      # Version 0.1.0. The build number is the workflow_dispatch input. It is stamped
+      # Version 0.2.0. The build number is the workflow_dispatch input. It is stamped
       # into the app and IPA name so an installed copy can be matched to its build.
-      - name: Stamp version 0.1.0
+      - name: Stamp version 0.2.0
         shell: bash
         run: |
           /usr/libexec/PlistBuddy \
-            -c "Set :CFBundleShortVersionString 0.1.0" \
+            -c "Set :CFBundleShortVersionString 0.2.0" \
             -c "Set :CFBundleVersion ${{ steps.bn.outputs.n }}" \
             app/Madeira/Info.plist
-          echo "::notice::version 0.1.0 (build ${{ steps.bn.outputs.n }})"
+          echo "::notice::version 0.2.0 (build ${{ steps.bn.outputs.n }})"
           # Record the actual checked-out BCD source commit/repository plus the workflow repository/run; the D3D12 shader
           # cache identity (tools/build-madeira-d3d12-dll.sh) is only printed:
           # a new one means every D3D12 game converts its shaders once again.
@@ -2971,13 +2975,13 @@ jobs:
                   "CFBundleIdentifier": "com.bc.driverplios",
                   "CFBundleDisplayName": "Driver: Parallel Lines",
                   "CFBundleName": "Driver: Parallel Lines",
-                  "CFBundleShortVersionString": "0.1.0",
+                  "CFBundleShortVersionString": "0.2.0",
                   "CFBundleVersion": build,
               }
               for key, value in expected.items():
                   if main.get(key) != value:
                       raise SystemExit(f"IPA verification failed: {key}={main.get(key)!r}, expected {value!r}")
-              for rel in ("compat/dpl/dpl_state.asi", "compat/dpl/dinput8.dll", "compat/dpl/picture.jpg"):
+              for rel in ("compat/dpl/dpl_state.asi", "compat/dpl/dinput8.dll", "compat/dpl/DriverParallelLines.WidescreenFix.asi", "compat/dpl/picture.jpg"):
                   if "Payload/Madeira.app/" + rel not in names:
                       raise SystemExit("IPA verification failed: missing " + rel)
               for rel, bundle in [
@@ -2989,7 +2993,7 @@ jobs:
                   ext = plistlib.loads(z.read(rel))
                   if ext.get("CFBundleIdentifier") != bundle:
                       raise SystemExit(f"IPA verification failed: {rel} has unexpected bundle id {ext.get('CFBundleIdentifier')!r}")
-          print(f"Verified {paths[0]}: Driver: Parallel Lines, bundle com.bc.driverplios, version 0.1.0 (build {build})")
+          print(f"Verified {paths[0]}: Driver: Parallel Lines, bundle com.bc.driverplios, version 0.2.0 (build {build})")
           print("Note: package is ad-hoc signed and has no provisioning profile; a sideloader must re-sign it.")
           PY
 
