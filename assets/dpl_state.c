@@ -6,9 +6,12 @@
    Writes C:\dpl_state.bin (1 byte) when it changes, and C:\dpl_state.log:
      low 4 bits  0 = no player in the world, 1 = on foot, 2 = in a vehicle
      0x10        game clock stopped (pause menu, map)
-     0x20        a full-screen film, or a cutscene drawn by the game (a scripted camera is in use)
+     0x20        a full-screen film, a cutscene drawn by the game (a scripted camera is in use), or a "Press Space" message
      0x40        one of the game's menus is open */
 #include <stdint.h>
+#if defined(_WIN32)
+#include <windows.h>
+#endif
 
 typedef struct { uint32_t life, clock, film; } dpl_refs;   /* addresses of the game's own variables; 0 = not found */
 
@@ -55,12 +58,32 @@ static dpl_refs locate(uint32_t text, uint32_t size, int counts[3]) {
 static volatile uint32_t menus;              /* one bit for each open menu: 0 main menu, 2 pause, 3 options, 6 garage ... */
 static volatile uint32_t camera, scripted;   /* the camera, and the scripted controller put on it (0 = none) */
 
-typedef struct { uint32_t person, vehicle, step, film, cut; } dpl_view;
+/* A "Press 'Space' to continue" message lays one steady, see-through, near-black sheet over the whole screen.
+   Fades change all the time; a sheet that is always there never counts, because it must have been away first. */
+typedef struct { uint32_t seen, since, away, id; float alpha; } dpl_sheet;
+static dpl_sheet sheet;
+static uint32_t ignored;                     /* the sheet Space could not close: not a message after all */
 
-static int state(const dpl_refs *r, dpl_view *v) {
+static void sheet_drawn(dpl_sheet *q, float alpha, uint32_t now) {
+    float d = alpha - q->alpha;
+    int gone = !q->seen || now - q->seen > 250;
+    if (gone || d > 0.01f || d < -0.01f) {
+        if (gone) { q->away = q->seen ? now - q->seen : 0; q->id++; }
+        q->alpha = alpha;
+        q->since = now;
+    }
+    q->seen = now ? now : 1;
+}
+static int sheet_up(const dpl_sheet *q, uint32_t now) {
+    return q->seen && now - q->seen < 250 && q->since && now - q->since >= 300 && q->away >= 1500 && q->id != ignored;
+}
+
+typedef struct { uint32_t person, vehicle, step, film, cut, note; } dpl_view;
+
+static int state(const dpl_refs *r, dpl_view *v, uint32_t now) {
     uint32_t life = u32(r->life), player = 0, driver = 0, clock;
     int s;
-    v->person = v->vehicle = v->step = v->film = v->cut = 0;
+    v->person = v->vehicle = v->step = v->film = v->cut = v->note = 0;
     if (life) player = u32(life + 8);
     if (player) driver = u32(player + 8);
     if (driver) v->person = u32(driver + 0x2C4);
@@ -73,13 +96,12 @@ static int state(const dpl_refs *r, dpl_view *v) {
     }
     if (r->film) { v->film = u32(r->film); if (v->film == 1) s |= 0x20; }
     if (scripted && camera && u32(camera + 200) == scripted) { v->cut = 1; if (v->person) s |= 0x20; }
+    if (s && !menus && sheet_up(&sheet, now)) { v->note = 1; s |= 0x20; }
     if (menus) s |= 0x40;
     return s;
 }
 
 /* ---- hooks ---- */
-
-typedef struct { uint8_t *at; uint8_t *stub; } dpl_hook;
 
 /* Makes `at` jump to `to`. The first `take` bytes (whole instructions, none of them relative) move to `stub`,
    which goes on into the original. Both must be writable. */
@@ -103,7 +125,62 @@ static void hook(uint8_t *at, uint8_t *stub, const void *to, int take) {
 #define P_OVERRIDE   "55 8B EC 83 E4 F0 81 EC C4 00 00 00 53 56 57 8B D9 6A 10 59 8D BB 80 00 00 00 8D 73 40 F3 A5"
 #define P_SETMODE    "56 8B F1 8B 4D 10 8D 86 ? ? ? ? 39 08"   /* six bytes into the function */
 
+/* The game's 2D pictures, after the widescreen fix has squeezed them into the middle 16:9 of a wider screen.
+   Whatever ended at that middle part's edge (menu bars, message bands) now ends at the screen's own edge;
+   everything else keeps its shape and place. `v` has four corners of six floats: x at 0, 6, 12, 18; y next to it.
+   squeeze = 16:9 divided by the screen's shape, below 1 on a phone. */
+static void widen(float *v, float squeeze) {
+    static const int corner[4] = {0, 6, 12, 18};
+    const float eps = 0.006f;
+    float lo = 9e9f, hi = -9e9f, top = -9e9f;
+    int i;
+    for (i = 0; i < 4; i++) {
+        float x = v[corner[i]] / squeeze, y = v[corner[i] + 1];
+        if (x < lo) lo = x;
+        if (x > hi) hi = x;
+        if (y > top) top = y;
+    }
+    if (lo > -1.0f + eps && hi < 1.0f - eps) return;
+    if (hi - lo < 0.06f) {                            /* a small thing at the very edge: the resting mouse arrow is put out of sight */
+        if (lo < -1.0f + eps && lo > -1.0f - eps && top > 1.0f - eps) for (i = 0; i < 4; i++) v[corner[i]] = -3.0f;
+        return;
+    }
+    for (i = 0; i < 4; i++) {
+        float x = v[corner[i]] / squeeze;
+        if (x <= -1.0f + eps) v[corner[i]] = (x < -1.0f - eps ? (x + 1.0f) * squeeze : 0.0f) - 1.002f;
+        else if (x >= 1.0f - eps) v[corner[i]] = (x > 1.0f + eps ? (x - 1.0f) * squeeze : 0.0f) + 1.002f;
+    }
+}
+
+/* A picture that covers the whole screen, in the game's own 0...1 places: x, y, width, height. */
+static int whole(const float *q) { return q[4] == 0.0f && q[5] == 0.0f && q[6] == 1.0f && q[7] == 1.0f; }
+
+static uint32_t film_at;                     /* where the game keeps "a film is playing" */
+
+/* `from`: colour (r, g, b, a), place (x, y, w, h), then picture corners: 12 floats each. `to`: 24 floats each, as drawn. */
+static void quads(uint32_t count, const float *from, float *to, float squeeze, uint32_t now) {
+    int film = film_at && *(volatile uint32_t *)(uintptr_t)film_at == 1;     /* inside the exe: always readable */
+    uint32_t i;
+    if (count > 20000) return;
+    if (!sheet.seen) sheet.seen = now ? now : 1;      /* from here on, "away" can be measured */
+    for (i = 0; i < count; i++, from += 12, to += 24) {
+        if (whole(from)) {
+            if (!film && from[0] < 0.15f && from[1] < 0.15f && from[2] < 0.15f && from[3] > 0.12f && from[3] < 0.75f)
+                sheet_drawn(&sheet, from[3], now);
+            if (!film) continue;                      /* the fix already draws these across the whole screen */
+        }
+        if (film && !(menus & 1)) continue;           /* a story film keeps its shape; the one behind the main menu fills the screen */
+        if (squeeze < 0.995f) widen(to, squeeze);
+    }
+}
+
+#define P_QUADS "E8 ? ? ? ? 8B 45 08 8B 4D 0C 89 45 E8 8B"
+
 #if defined(__i386__)
+typedef void(__attribute__((fastcall)) *quads_fn)(void *, void *, uint32_t *, float *);
+static quads_fn old_quads;
+static void __attribute__((fastcall)) on_quads(void *self, void *edx, uint32_t *batch, float *out);
+
 typedef int(__attribute__((thiscall)) *menu_fn)(void *, int);
 typedef void(__attribute__((thiscall)) *script_fn)(void *, int, int);
 typedef void *(__attribute__((thiscall)) *override_fn)(void *, void *, int);
@@ -140,6 +217,25 @@ static void *__attribute__((fastcall)) on_override(void *self, void *edx, void *
     if (in_script) scripted = (uint32_t)(uintptr_t)controller;
     return result;
 }
+static void __attribute__((fastcall)) on_quads(void *self, void *edx, uint32_t *batch, float *out) {
+    float squeeze = screen_w > screen_h && screen_h > 0 ? (16.0f / 9.0f) * (float)screen_h / (float)screen_w : 1.0f;
+    old_quads(self, edx, batch, out);
+    if (batch[0]) quads(batch[0], (const float *)(uintptr_t)batch[2], out, squeeze, GetTickCount());
+}
+
+/* `call`: the game's call, already pointed at the fix's own function (between lo and hi). Ours goes in front. */
+static int chain_quads(uint8_t *call, uint32_t lo, uint32_t hi) {
+    uint32_t next = 0, rel;
+    int i;
+    for (i = 0; i < 4; i++) next |= (uint32_t)call[1 + i] << (8 * i);
+    next += (uint32_t)(uintptr_t)call + 5;
+    if (call[0] != 0xE8 || next < lo || next >= hi) return 0;
+    old_quads = (quads_fn)(uintptr_t)next;
+    rel = (uint32_t)(uintptr_t)on_quads - (uint32_t)(uintptr_t)(call + 5);
+    for (i = 0; i < 4; i++) call[1 + i] = (uint8_t)(rel >> (8 * i));
+    return 1;
+}
+
 /* A saved profile asks for its own size (1024x768 at first): always answer with the phone's. */
 static void *__attribute__((fastcall)) on_mode(void *self, void *edx, int w, int h, int index) {
     (void)edx;
@@ -162,7 +258,6 @@ static int chain_mode(uint8_t *body) {
 #endif
 
 #ifndef DPL_TEST
-#include <windows.h>
 
 static int readable(uint32_t at, uint32_t size) { return !IsBadReadPtr((const void *)at, size); }
 
@@ -216,7 +311,8 @@ static DWORD WINAPI run(LPVOID arg) {
     HANDLE bin = CreateFileA("C:\\dpl_state.bin", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS, 0, NULL);
     HANDLE log = CreateFileA("C:\\dpl_state.log", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS, 0, NULL);
     dpl_refs refs = {0, 0, 0};
-    int counts[3] = {0, 0, 0}, tries, shown = -1, held = -1, same = 0, lines = 0, wide = 0, n;
+    int counts[3] = {0, 0, 0}, tries, shown = -1, held = -1, same = 0, lines = 0, wide = 0, flat = 0, spaces = 0, down = 0, n;
+    uint32_t spaced = 0;
     char line[256];
     (void)arg;
     code_of(&text, &size);
@@ -224,9 +320,11 @@ static DWORD WINAPI run(LPVOID arg) {
     screen_h = GetSystemMetrics(SM_CYSCREEN);
     for (tries = 0; tries < 150 && !GetModuleHandleA("DriverParallelLines.WidescreenFix.asi"); tries++) Sleep(20);   /* loaded after this one */
     if (tries < 150) {
-        for (tries = 0; tries < 500 && !wide; tries++) {      /* the fix sets itself up as the game's code starts */
+        uint32_t lo = (uint32_t)GetModuleHandleA("DriverParallelLines.WidescreenFix.asi");
+        uint32_t hi = lo + ((IMAGE_NT_HEADERS *)(lo + ((IMAGE_DOS_HEADER *)lo)->e_lfanew))->OptionalHeader.SizeOfImage;
+        for (tries = 0; tries < 500 && !(wide && flat); tries++) {      /* the fix sets itself up as the game's code starts */
             body = find(text, size, P_SETMODE, &n);
-            if (n == 1) {
+            if (n == 1 && !wide) {
                 DWORD old;
                 uint8_t *at = (uint8_t *)(uintptr_t)(body - 6);
                 if (at[0] == 0xE9 && VirtualProtect(at, 6, PAGE_EXECUTE_READWRITE, &old)) {
@@ -235,12 +333,22 @@ static DWORD WINAPI run(LPVOID arg) {
                     FlushInstructionCache(GetCurrentProcess(), at, 6);
                 }
             }
-            if (!wide) Sleep(20);
+            body = find(text, size, P_QUADS, &n);
+            if (n == 1 && !flat) {
+                DWORD old;
+                uint8_t *at = (uint8_t *)(uintptr_t)body;
+                if (VirtualProtect(at, 5, PAGE_EXECUTE_READWRITE, &old)) {
+                    flat = chain_quads(at, lo, hi);
+                    VirtualProtect(at, 5, old, &old);
+                    FlushInstructionCache(GetCurrentProcess(), at, 5);
+                }
+            }
+            if (!(wide && flat)) Sleep(20);
         }
     }
     wsprintfA(line, "exe base=%08X stamp=%08X\r\n", base, nt->FileHeader.TimeDateStamp);
     put(log, line);
-    wsprintfA(line, "screen=%dx%d widescreen=%d menu hooks=%d%d camera hooks=%d%d\r\n", screen_w, screen_h, wide, hooked[0], hooked[1], hooked[2], hooked[3]);
+    wsprintfA(line, "screen=%dx%d widescreen=%d menus filled=%d menu hooks=%d%d camera hooks=%d%d\r\n", screen_w, screen_h, wide, flat, hooked[0], hooked[1], hooked[2], hooked[3]);
     put(log, line);
     for (tries = 0; tries < 120 && !refs.life; tries++) {   /* a protected exe unpacks its code late: keep looking for a minute */
         refs = locate(text, size, counts);
@@ -249,10 +357,18 @@ static DWORD WINAPI run(LPVOID arg) {
     wsprintfA(line, "player=%08X (%d) clock=%08X (%d) film=%08X (%d) after %d tries\r\n",
               refs.life, counts[0], refs.clock, counts[1], refs.film, counts[2], tries);
     put(log, line);
+    film_at = refs.film;
     if (!refs.life) return 0;
     for (;; Sleep(50)) {
         dpl_view v;
-        int s = state(&refs, &v);
+        int s = state(&refs, &v, GetTickCount());
+        /* Space should close a message. If four presses on the same sheet do not, it was no message: leave it alone. */
+        if (v.note) {
+            int d = (GetAsyncKeyState(VK_SPACE) & 0x8000) != 0;
+            if (spaced != sheet.id) { spaced = sheet.id; spaces = 0; down = d; }
+            if (d && !down && ++spaces > 4) ignored = sheet.id;
+            down = d;
+        }
         if (s != held) { held = s; same = 0; continue; }
         if (++same < 2 || s == shown) continue;             /* must hold for 0.1 s, so one odd frame never flips the buttons */
         shown = s;
@@ -261,8 +377,8 @@ static DWORD WINAPI run(LPVOID arg) {
             if (bin != INVALID_HANDLE_VALUE) { SetFilePointer(bin, 0, NULL, FILE_BEGIN); WriteFile(bin, &b, 1, &w, NULL); }
         }
         if (lines++ < 3000) {
-            wsprintfA(line, "t=%u state=%02X person=%08X vehicle=%08X step=%08X film=%08X cut=%u menus=%X\r\n",
-                      GetTickCount(), s, v.person, v.vehicle, v.step, v.film, v.cut, menus);
+            wsprintfA(line, "t=%u state=%02X person=%08X vehicle=%08X step=%08X film=%08X cut=%u note=%u sheet=%d menus=%X\r\n",
+                      GetTickCount(), s, v.person, v.vehicle, v.step, v.film, v.cut, v.note, (int)(sheet.alpha * 100), menus);
             put(log, line);
         }
     }
