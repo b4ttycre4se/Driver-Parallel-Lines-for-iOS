@@ -3,7 +3,7 @@
    GPL-3.0. The code patterns and structure offsets come from ThirteenAG's WidescreenFixesPack (GPL-3.0),
    DriverParallelLines.FusionFix at c60a6e50a3a98470093acbc8bac9410bce6731bd; the player chain matches ermaccer's DPLHook.
    What is on the screen is read from the game's own flags (addresses for the GOG exe, md5 3d4abcc7f3086d912233ee785b95943a):
-     70C658 menu manager, +2E0 = the open menu, -1 none      6E73E2 pause or map screen up        70C71C overlays, +4A4 = map up
+     70C658 menu manager, +2E0 = the open menu, -1 none      6E73E2 pause or map screen up        70C71C overlays, +4A4 and +4A5 = map up
      6EBFB4 cutscene (the game takes its skip key only while this is set)                         70C8B8 = 1 a film is playing
      6EBD20 the message on the screen, +101 active, +50 its step: 2 slowing the game, 3 showing, 4 waiting for "Press Space"
 
@@ -82,7 +82,7 @@ static int state(const dpl_refs *r, dpl_view *v) {
     v->menu = open_menu(r);
     v->ingame = u8(r->ingame) != 0;
     at = u32(r->overlay);
-    v->map = at ? u8(at + 0x4A4) != 0 : 0;
+    v->map = at && u8(at + 0x4A4) && u8(at + 0x4A5);   /* +4A4 alone is no proof: the game starts it at 1 */
     v->cut = u8(r->cut) != 0;
     at = u32(r->msg);
     v->msg = at && u8(at + 0x101) ? (int)u32(at + 0x50) : 0;
