@@ -169,13 +169,14 @@ struct DPLTweaks {
     private static var askedAt = 0.0
     private static var stuck = false
     private static var changedAt = 0.0
+    private static var distrust = false              // the player left a menu that was never there: ignore that bit until it clears
     private static var timer: Timer?
     private static var file: URL { LibraryModel.drive.appendingPathComponent("dpl_state.bin") }
 
     static func start(path: String) {
         windowsPath = path
         DPLTweaks.load()
-        byte = -1; asked = nil; stuck = false; mouseOn = false
+        byte = -1; asked = nil; stuck = false; mouseOn = false; distrust = false
         show(.menu, always: true)
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in MainActor.assumeIsolated { tick() } }
@@ -198,11 +199,12 @@ struct DPLTweaks {
         DPLWide.ran()
         if Int(b) != byte {
             byte = Int(b)
+            if byte & 0x40 == 0 { distrust = false }
             changedAt = now
             if byte & 0x50 == 0 { asked = nil }
             let hadWayOut = stuck
             stuck = false
-            show(layout(byte, asked: asked), always: hadWayOut)   // the same layout is left alone: a held button stays held
+            show(layout(distrust ? byte & ~0x40 : byte, asked: asked), always: hadWayOut)   // the same layout is left alone: a held button stays held
         } else if asked != nil, !stuck, byte & 0x70 == 0, byte & 0x0F != 0, now - askedAt > 1.5 {
             stuck = true                             // the game did not report the pause: offer the way back by hand
             show(current, always: true)
@@ -242,7 +244,9 @@ struct DPLTweaks {
             stuck = false
             show(asked ?? .menu)
         case DPLControls.closeMap: if byte & 0x50 == 0 { toWorld() }                // the game never reported the map as a pause
-        case DPLControls.back: toWorld()
+        case DPLControls.back:
+            distrust = byte & 0x40 != 0
+            toWorld()
         default: break
         }
     }
@@ -293,6 +297,7 @@ enum DPLDefaults {
     /// Runs before every start.
     @MainActor static func apply(_ entry: inout LibraryEntry) {
         entry.touchControls = true
+        DPLTweaks.load()                             // before the first buttons are made, or the first menu shows the old places
         entry.controls = DPLControls.list(.menu)
         entry.controlLayout = nil
         entry.controlOpacity = 0.25
@@ -362,14 +367,14 @@ enum DPLDefaults {
 }
 
 /// ThirteenAG's widescreen fix: the wide picture, the game's display in proportion, and a camera that follows the finger while driving.
-/// If the game twice in a row never got going with it, the next start goes without it, once.
+/// If the game three times in a row never got going with it, the next start goes without it, once.
 @MainActor enum DPLWide {
     static let file = "DriverParallelLines.WidescreenFix.asi"
     private static let failsKey = "dpl.wide.fails"
     private static var since = 0.0
 
     /// Pure, for the test: whether to use the fix after this many starts that never got going, and the count to keep.
-    nonisolated static func next(fails: Int) -> (use: Bool, fails: Int) { fails >= 2 ? (false, 0) : (true, fails + 1) }
+    nonisolated static func next(fails: Int) -> (use: Bool, fails: Int) { fails >= 3 ? (false, 0) : (true, fails + 1) }
 
     static func install(_ scripts: URL) {
         let fm = FileManager.default, asi = scripts.appendingPathComponent(file)

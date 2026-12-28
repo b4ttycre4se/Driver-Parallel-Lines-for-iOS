@@ -6,7 +6,7 @@
    Writes C:\dpl_state.bin (1 byte) when it changes, and C:\dpl_state.log:
      low 4 bits  0 = no player in the world, 1 = on foot, 2 = in a vehicle
      0x10        game clock stopped (pause menu, map)
-     0x20        a full-screen film, a cutscene drawn by the game (a scripted camera is in use), or a "Press Space" message
+     0x20        a full-screen film, or a cutscene drawn by the game (a scripted camera is in use)
      0x40        one of the game's menus is open */
 #include <stdint.h>
 #if defined(_WIN32)
@@ -62,7 +62,6 @@ static volatile uint32_t camera, scripted;   /* the camera, and the scripted con
    Fades change all the time; a sheet that is always there never counts, because it must have been away first. */
 typedef struct { uint32_t seen, since, away, id; float alpha; } dpl_sheet;
 static dpl_sheet sheet;
-static uint32_t ignored;                     /* the sheet Space could not close: not a message after all */
 
 static void sheet_drawn(dpl_sheet *q, float alpha, uint32_t now) {
     float d = alpha - q->alpha;
@@ -75,10 +74,27 @@ static void sheet_drawn(dpl_sheet *q, float alpha, uint32_t now) {
     q->seen = now ? now : 1;
 }
 static int sheet_up(const dpl_sheet *q, uint32_t now) {
-    return q->seen && now - q->seen < 250 && q->since && now - q->since >= 300 && q->away >= 1500 && q->id != ignored;
+    return q->seen && now - q->seen < 250 && q->since && now - q->since >= 300 && q->away >= 1500;
 }
 
 typedef struct { uint32_t person, vehicle, step, film, cut, note; } dpl_view;
+
+static void opened(int id) {
+    if (id < 0 || id >= 32) return;
+    if (id == 0) { menus = 0; scripted = 0; }            /* the main menu: whatever was open or filmed in the last game is over */
+    menus |= 1u << id;
+}
+static void closed(int id) { if (id >= 0 && id < 32) menus &= ~(1u << id); }
+
+/* A menu that stops the game (main, pause, options, take-a-ride pause) cannot be open while the game's clock runs with a player
+   in the world. If one still counts as open after 2 seconds of that, its closing was missed. */
+#define STOPPING (1u << 0 | 1u << 2 | 1u << 3 | 1u << 8)
+static void settle(const dpl_view *v, uint32_t now) {
+    static uint32_t since;
+    if (!(menus & STOPPING) || !v->person || !(v->step & 0x7FFFFFFF)) { since = 0; return; }
+    if (!since) since = now ? now : 1;
+    else if (now - since > 2000) { menus &= ~STOPPING; since = 0; }
+}
 
 static int state(const dpl_refs *r, dpl_view *v, uint32_t now) {
     uint32_t life = u32(r->life), player = 0, driver = 0, clock;
@@ -96,7 +112,7 @@ static int state(const dpl_refs *r, dpl_view *v, uint32_t now) {
     }
     if (r->film) { v->film = u32(r->film); if (v->film == 1) s |= 0x20; }
     if (scripted && camera && u32(camera + 200) == scripted) { v->cut = 1; if (v->person) s |= 0x20; }
-    if (s && !menus && sheet_up(&sheet, now)) { v->note = 1; s |= 0x20; }
+    if (s && !menus && sheet_up(&sheet, now)) v->note = 1;     /* for the log only: it must never choose the buttons */
     if (menus) s |= 0x40;
     return s;
 }
@@ -141,10 +157,11 @@ static void widen(float *v, float squeeze) {
         if (y > top) top = y;
     }
     if (lo > -1.0f + eps && hi < 1.0f - eps) return;
-    if (hi - lo < 0.06f) {                            /* a small thing at the very edge: the resting mouse arrow is put out of sight */
-        if (lo < -1.0f + eps && lo > -1.0f - eps && top > 1.0f - eps) for (i = 0; i < 4; i++) v[corner[i]] = -3.0f;
+    if (hi - lo < 0.06f && lo < -1.0f + eps && lo > -1.0f - eps && top > 1.0f - eps) {   /* the resting mouse arrow: out of sight */
+        for (i = 0; i < 4; i++) v[corner[i]] = -3.0f;
         return;
     }
+    if (hi - lo < 0.03f) return;                       /* a letter that happens to end there */
     for (i = 0; i < 4; i++) {
         float x = v[corner[i]] / squeeze;
         if (x <= -1.0f + eps) v[corner[i]] = (x < -1.0f - eps ? (x + 1.0f) * squeeze : 0.0f) - 1.002f;
@@ -169,7 +186,7 @@ static void quads(uint32_t count, const float *from, float *to, float squeeze, u
                 sheet_drawn(&sheet, from[3], now);
             if (!film) continue;                      /* the fix already draws these across the whole screen */
         }
-        if (film && !(menus & 1)) continue;           /* a story film keeps its shape; the one behind the main menu fills the screen */
+        if (film && !menus) continue;                 /* a story film keeps its shape; the one behind the menus fills the screen */
         if (squeeze < 0.995f) widen(to, squeeze);
     }
 }
@@ -193,12 +210,12 @@ static int in_script, screen_w, screen_h;
 
 static int __attribute__((fastcall)) on_activate(void *self, void *edx, int id) {
     (void)edx;
-    if (id >= 0 && id < 32) menus |= 1u << id;
+    opened(id);
     return old_activate(self, id);
 }
 static int __attribute__((fastcall)) on_deactivate(void *self, void *edx, int id) {
     (void)edx;
-    if (id >= 0 && id < 32) menus &= ~(1u << id);
+    closed(id);
     return old_deactivate(self, id);
 }
 /* The game picks a cutscene camera inside this call; every other camera change happens outside it. */
@@ -311,8 +328,7 @@ static DWORD WINAPI run(LPVOID arg) {
     HANDLE bin = CreateFileA("C:\\dpl_state.bin", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS, 0, NULL);
     HANDLE log = CreateFileA("C:\\dpl_state.log", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS, 0, NULL);
     dpl_refs refs = {0, 0, 0};
-    int counts[3] = {0, 0, 0}, tries, shown = -1, held = -1, same = 0, lines = 0, wide = 0, flat = 0, spaces = 0, down = 0, n;
-    uint32_t spaced = 0;
+    int counts[3] = {0, 0, 0}, tries, shown = -1, held = -1, same = 0, lines = 0, wide = 0, flat = 0, n;
     char line[256];
     (void)arg;
     code_of(&text, &size);
@@ -362,13 +378,7 @@ static DWORD WINAPI run(LPVOID arg) {
     for (;; Sleep(50)) {
         dpl_view v;
         int s = state(&refs, &v, GetTickCount());
-        /* Space should close a message. If four presses on the same sheet do not, it was no message: leave it alone. */
-        if (v.note) {
-            int d = (GetAsyncKeyState(VK_SPACE) & 0x8000) != 0;
-            if (spaced != sheet.id) { spaced = sheet.id; spaces = 0; down = d; }
-            if (d && !down && ++spaces > 4) ignored = sheet.id;
-            down = d;
-        }
+        settle(&v, GetTickCount());
         if (s != held) { held = s; same = 0; continue; }
         if (++same < 2 || s == shown) continue;             /* must hold for 0.1 s, so one odd frame never flips the buttons */
         shown = s;

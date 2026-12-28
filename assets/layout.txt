@@ -1,24 +1,9 @@
 # Driver: Parallel Lines - button places (across, down, size). Read at each game start.
+# Everything not named here is the DRIV3R layout built into the app.
 # To try your own: save a copy as dpl_layout.txt in drive_c; it is used instead of this file.
 opacity 0.6
 
-# Driving: steering above the speedometer, horn beside it, brake beside the minimap
-car left 0.090 0.555 1.2
-car right 0.200 0.555 1.2
-car horn 0.086 0.830 0.8
+# Beside the minimap instead of on top of it
 car brake 0.692 0.830 1.1
 car nitro 0.692 0.635 0.85
-
-# On foot: lock-on beside the minimap
 foot lock 0.692 0.830 0.95
-
-# Cutscenes and "Press Space" messages: the tick is Space, skip is Enter
-film ok 0.900 0.500 1.1 0x20
-film skip 0.692 0.830 0.95 0x0D
-film back 0.900 0.690 0.95
-
-# Menus: clear of the page title and of the arrows on the right
-menu gear 0.050 0.100 0.75
-menu keyboard 0.106 0.100 0.75
-menu mouse 0.050 0.250 0.75
-menu back 0.900 0.690 0.95

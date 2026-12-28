@@ -4,23 +4,29 @@
 
 import UIKit
 
-/// Files the workflow puts into the app's compat/dpl folder: the picture, the mod loader and the player-state plugin.
+/// Files the workflow puts into the app's compat/dpl folder: the logo, the mod loader and the player-state plugin.
 enum DPLBundle {
     static func file(_ name: String) -> URL? {
         let url = Bundle.main.bundleURL.appendingPathComponent("compat/dpl/" + name)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
-    static let picture: UIImage? = file("picture.jpg").flatMap { UIImage(contentsOfFile: $0.path) }
+    static let logo: UIImage? = file("logo.png").flatMap { UIImage(contentsOfFile: $0.path) }
     static let red = Color(red: 0.78, green: 0.07, blue: 0.09)
 }
 
-/// The game's name, drawn in plain type.
+/// The game's logo, or its name in plain type.
 struct DPLTitle: View {
     var size: CGFloat = 40
     var body: some View {
-        VStack(alignment: .leading, spacing: -size * 0.12) {
-            Text(verbatim: "DRIVER").font(.system(size: size, weight: .black)).italic()
-            Text(verbatim: "PARALLEL LINES").font(.system(size: size * 0.46, weight: .black)).italic().foregroundStyle(DPLBundle.red)
+        Group {
+            if let logo = DPLBundle.logo {
+                Image(uiImage: logo).resizable().scaledToFit().frame(maxWidth: size * 6.5)
+            } else {
+                VStack(alignment: .leading, spacing: -size * 0.12) {
+                    Text(verbatim: "DRIVER").font(.system(size: size, weight: .black)).italic()
+                    Text(verbatim: "PARALLEL LINES").font(.system(size: size * 0.46, weight: .black)).italic().foregroundStyle(DPLBundle.red)
+                }
+            }
         }
         .foregroundStyle(.white)
         .accessibilityElement(children: .ignore)
@@ -70,18 +76,9 @@ enum DPLPhase { case looking, missing, checking, installing, ready }
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            if let picture = DPLBundle.picture {
-                GeometryReader { geo in
-                    Image(uiImage: picture).resizable().scaledToFill()
-                        .frame(width: geo.size.width, height: geo.size.height).clipped()
-                        .opacity(phase == .ready ? 0.9 : 0.35)
-                }
-                .ignoresSafeArea()
-                .accessibilityHidden(true)
-            }
-            VStack(spacing: 18) {
+            VStack(spacing: 22) {                    // as on DRIV3R: the logo on black
                 Spacer()
-                if phase != .ready || DPLBundle.picture == nil { DPLTitle() }
+                DPLTitle(size: 46)
                 content
                 Spacer()
             }
@@ -92,7 +89,6 @@ enum DPLPhase { case looking, missing, checking, installing, ready }
             Text(verbatim: "Ported to iOS by b4ttycre4se")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.8))
-                .shadow(color: .black, radius: 3)
                 .padding(.bottom, 8)
                 .allowsHitTesting(false)
         }
