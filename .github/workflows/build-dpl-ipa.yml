@@ -2888,16 +2888,16 @@ jobs:
 
       # docs/BUILDING.md: "Debug is the configuration that runs the games;
       # Release builds have crashed the guest."
-      # Version 0.3.1. The build number is the workflow_dispatch input. It is stamped
+      # Version 1.0.0. The build number is the workflow_dispatch input. It is stamped
       # into the app and IPA name so an installed copy can be matched to its build.
-      - name: Stamp version 0.3.1
+      - name: Stamp version 1.0.0
         shell: bash
         run: |
           /usr/libexec/PlistBuddy \
-            -c "Set :CFBundleShortVersionString 0.3.1" \
+            -c "Set :CFBundleShortVersionString 1.0.0" \
             -c "Set :CFBundleVersion ${{ steps.bn.outputs.n }}" \
             app/Madeira/Info.plist
-          echo "::notice::version 0.3.1 (build ${{ steps.bn.outputs.n }})"
+          echo "::notice::version 1.0.0 (build ${{ steps.bn.outputs.n }})"
           # Record the actual checked-out BCD source commit/repository plus the workflow repository/run; the D3D12 shader
           # cache identity (tools/build-madeira-d3d12-dll.sh) is only printed:
           # a new one means every D3D12 game converts its shaders once again.
@@ -2976,7 +2976,7 @@ jobs:
                   "CFBundleIdentifier": "com.bc.driverplios",
                   "CFBundleDisplayName": "Driver: Parallel Lines",
                   "CFBundleName": "Driver: Parallel Lines",
-                  "CFBundleShortVersionString": "0.3.1",
+                  "CFBundleShortVersionString": "1.0.0",
                   "CFBundleVersion": build,
               }
               for key, value in expected.items():
@@ -2994,9 +2994,9 @@ jobs:
                   ext = plistlib.loads(z.read(rel))
                   if ext.get("CFBundleIdentifier") != bundle:
                       raise SystemExit(f"IPA verification failed: {rel} has unexpected bundle id {ext.get('CFBundleIdentifier')!r}")
-          named = out + "/Driver_Parallel_Lines-0.3.1-unsigned.ipa"
+          named = out + "/DriverParallelLines.ipa"
           os.replace(paths[0], named)
-          print(f"Verified {named}: Driver: Parallel Lines, bundle com.bc.driverplios, version 0.3.1 (build {build})")
+          print(f"Verified {named}: Driver: Parallel Lines, bundle com.bc.driverplios, version 1.0.0 (build {build})")
           print("Note: package is ad-hoc signed and has no provisioning profile; a sideloader must re-sign it.")
           PY
 
@@ -3007,7 +3007,7 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: driver-parallel-lines-ipa-${{ steps.bn.outputs.n }}
-          path: build-out/*-unsigned.ipa
+          path: build-out/DriverParallelLines.ipa
           if-no-files-found: error
           retention-days: 3
 
