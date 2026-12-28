@@ -7,3 +7,7 @@ opacity 0.6
 car brake 0.692 0.830 1.1
 car nitro 0.692 0.635 0.85
 foot lock 0.692 0.830 0.95
+
+# Cutscenes, films and "Press Space" messages: the tick is Space (the game's own "Skip"), the skip button is Enter, X is Esc
+film ok 0.900 0.500 1.1 0x20
+film skip 0.692 0.830 0.95 0x0D

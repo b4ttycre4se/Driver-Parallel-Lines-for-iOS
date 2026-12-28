@@ -37,7 +37,7 @@ enum DPLControls {
         let release = stuck ? [key(back, 0.35, 0.10, 0.75, "play")] : []
         switch mode {
         case .film:
-            return [options, key(0x0D, 0.90, 0.50, 1.1, "ok"), key(0x1B, 0.81, 0.50, 0.95, "back"), key(0x20, 0.775, 0.830, 0.95, "skip")]
+            return [options, key(0x20, 0.90, 0.50, 1.1, "ok"), key(0x1B, 0.81, 0.50, 0.95, "back"), key(0x0D, 0.775, 0.830, 0.95, "skip")]   // Space: the game's "Skip"
         case .menu:
             return [
                 options, key(keyboard, 0.21, 0.10, 0.75, "keyboard"), key(mouse, 0.28, 0.10, 0.75, "mouse"),
@@ -158,7 +158,7 @@ struct DPLTweaks {
 // MARK: - Which layout is up
 
 /// The layout follows the game. dpl_state.asi writes one byte to C:\dpl_state.bin: low bits 0 no player, 1 on foot, 2 in a vehicle;
-/// 0x10 the game's clock is stopped; 0x20 a film or a cutscene; 0x40 one of the game's menus is open. Entering a car never switches by the button, only by that byte.
+/// 0x10 the game's clock is stopped; 0x20 a film or a cutscene; 0x40 one of the game's menus is open; 0x80 it is the map. Entering a car never switches by the button, only by that byte.
 @MainActor enum DPLModes {
     private(set) static var current = DPLMode.menu
     static var windowsPath = ""
@@ -179,14 +179,14 @@ struct DPLTweaks {
         byte = -1; asked = nil; stuck = false; mouseOn = false; distrust = false
         show(.menu, always: true)
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in MainActor.assumeIsolated { tick() } }
+        timer = Timer.scheduledTimer(withTimeInterval: 0.033, repeats: true) { _ in MainActor.assumeIsolated { tick() } }
     }
 
     /// The layout for a state byte, with what the player last asked for.
     nonisolated static func layout(_ byte: Int, asked: DPLMode?) -> DPLMode {
         let world = byte & 0x0F
-        if world == 0 { return .menu }               // the main menu plays a film behind its list, so a film alone means nothing here
-        if asked == .map && byte & 0x50 != 0 { return .map }
+        if world == 0 { return .menu }               // main menu and loading; the plugin reports a story film as world 1 with 0x20
+        if byte & 0x80 != 0 || (asked == .map && byte & 0x50 != 0) { return .map }
         if byte & 0x40 != 0 { return .menu }
         if byte & 0x20 != 0 { return .film }
         if byte & 0x10 != 0 { return .menu }
