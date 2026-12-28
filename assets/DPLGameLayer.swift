@@ -34,13 +34,13 @@ enum DPLControls {
 
     private static func standard(_ mode: DPLMode, stuck: Bool) -> [TouchControl] {
         let options = key(gear, 0.14, 0.10, 0.75, "gear")
-        let release = stuck ? [key(back, 0.35, 0.10, 0.75, "play")] : []
+        let release = stuck ? [key(back, mode == .menu ? 0.49 : 0.35, mode == .menu ? 0.09 : 0.10, 0.75, "play")] : []
         switch mode {
         case .film:
             return [options, key(0x20, 0.90, 0.50, 1.1, "ok"), key(0x1B, 0.81, 0.50, 0.95, "back"), key(0x0D, 0.775, 0.830, 0.95, "skip")]   // Space: the game's "Skip"
         case .menu:
             return [
-                options, key(keyboard, 0.21, 0.10, 0.75, "keyboard"), key(mouse, 0.28, 0.10, 0.75, "mouse"),
+                key(gear, 0.28, 0.09, 0.75, "gear"), key(keyboard, 0.35, 0.09, 0.75, "keyboard"), key(mouse, 0.42, 0.09, 0.75, "mouse"),   // clear of the menu's title, top left
                 key(0x26, 0.19, 0.50, 0.95, "up"), key(0x28, 0.19, 0.80, 0.95, "down"),
                 key(0x25, 0.12, 0.65, 0.95, "left"), key(0x27, 0.26, 0.65, 0.95, "right"),
                 key(0x0D, 0.90, 0.50, 1.1, "ok"), key(0x1B, 0.81, 0.50, 0.95, "back"),
@@ -169,6 +169,7 @@ struct DPLTweaks {
     private static var askedAt = 0.0
     private static var stuck = false
     private static var changedAt = 0.0
+    private static var reports = false               // the game has reported one of its menus since it started: its word is enough
     private static var distrust = false              // the player left a menu that was never there: ignore that bit until it clears
     private static var timer: Timer?
     private static var file: URL { LibraryModel.drive.appendingPathComponent("dpl_state.bin") }
@@ -176,7 +177,7 @@ struct DPLTweaks {
     static func start(path: String) {
         windowsPath = path
         DPLTweaks.load()
-        byte = -1; asked = nil; stuck = false; mouseOn = false; distrust = false
+        byte = -1; asked = nil; stuck = false; mouseOn = false; distrust = false; reports = false
         show(.menu, always: true)
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 0.033, repeats: true) { _ in MainActor.assumeIsolated { tick() } }
@@ -199,6 +200,7 @@ struct DPLTweaks {
         DPLWide.ran()
         if Int(b) != byte {
             byte = Int(b)
+            if byte & 0x40 != 0 { reports = true }
             if byte & 0x40 == 0 { distrust = false }
             changedAt = now
             if byte & 0x50 == 0 { asked = nil }
@@ -206,7 +208,8 @@ struct DPLTweaks {
             stuck = false
             show(layout(distrust ? byte & ~0x40 : byte, asked: asked), always: hadWayOut)   // the same layout is left alone: a held button stays held
         } else if asked != nil, !stuck, byte & 0x70 == 0, byte & 0x0F != 0, now - askedAt > 1.5 {
-            stuck = true                             // the game did not report the pause: offer the way back by hand
+            if reports { toWorld(); return }         // the game did not take the button: nothing is paused
+            stuck = true                             // another version of the game, whose menus cannot be read: a way back by hand
             show(current, always: true)
         } else if current == .menu, !stuck, byte & 0x50 == 0x40, byte & 0x0F != 0, now - changedAt > 4 {
             stuck = true                             // a menu is reported but the game is running: never trap the player in it
@@ -242,7 +245,7 @@ struct DPLTweaks {
         case DPLControls.pause, DPLControls.openMap:
             ask(code)
             stuck = false
-            show(asked ?? .menu)
+            if !reports { show(asked ?? .menu) }                                    // otherwise the game says so itself, a moment later
         case DPLControls.closeMap: if byte & 0x50 == 0 { toWorld() }                // the game never reported the map as a pause
         case DPLControls.back:
             distrust = byte & 0x40 != 0
