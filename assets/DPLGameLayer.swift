@@ -37,7 +37,7 @@ enum DPLControls {
         let release = stuck ? [key(back, mode == .menu ? 0.49 : 0.35, mode == .menu ? 0.09 : 0.10, 0.75, "play")] : []
         switch mode {
         case .film:
-            return [options, key(0x20, 0.90, 0.50, 1.1, "ok"), key(0x1B, 0.81, 0.50, 0.95, "back"), key(0x0D, 0.775, 0.830, 0.95, "skip")]   // Space: the game's "Skip"
+            return [options, key(0x20, 0.90, 0.50, 1.1, "ok"), key(0x0D, 0.81, 0.50, 0.95, "back"), key(0x1B, 0.775, 0.830, 0.95, "skip")]   // Esc skips a cutscene, Space closes "Press Space"
         case .menu:
             return [
                 key(gear, 0.28, 0.09, 0.75, "gear"), key(keyboard, 0.35, 0.09, 0.75, "keyboard"), key(mouse, 0.42, 0.09, 0.75, "mouse"),   // clear of the menu's title, top left
