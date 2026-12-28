@@ -6,7 +6,7 @@
 An unofficial iPhone and iPad port of **Driver: Parallel Lines** (PC), with touch controls that switch between driving and on foot, a picture that fills the whole screen and a native-feeling front end. It plays from your own copy of the game.
 
 <a href="https://en.wikipedia.org/wiki/Driver:_Parallel_Lines">
-  <img src="assets/DPL_App_Icon.png" alt="Driver: Parallel Lines cover art" width="260">
+  <img src="https://upload.wikimedia.org/wikipedia/en/f/f1/Driver_-_Parallel_Lines_Coverart.jpg" alt="Driver: Parallel Lines cover art" width="260">
 </a>
 
 [![Latest release](https://img.shields.io/github/v/release/b4ttycre4se/dpl?label=release&color=brightgreen)](https://github.com/b4ttycre4se/dpl/releases/latest)
